@@ -29,6 +29,9 @@
  *   render scale: targets made twice the game's size (and 1.5 times), with viewports, scissors,
  *     the fragment position and texel numbers in the game's pixels; the picture presented at its
  *     size and shrunk into the window in linear light (SSBU_CAPTURE and SSBU_CAPTURE_WINDOW's files)
+ *   a picture wider than 16:9 (gpu_aspect.c): 16:9-shaped targets made wider, others not; 3D over the
+ *     whole width, 2D squeezed and clipped to the middle, or to the edges in a fight; a full-screen
+ *     pass; a shape changed at a present
  * Run it with MTL_DEBUG_LAYER=1 (and MTL_SHADER_VALIDATION=1) as well: Metal then checks every
  * call; and with DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib (Guard Malloc: a use of freed
  * memory crashes - set by env, not through a shell script, which drops DYLD_ variables). The
@@ -39,7 +42,7 @@
  *     -framework CoreText -framework CoreGraphics -framework Foundation -o /tmp/gfxtest/font && /tmp/gfxtest/font /tmp/gfxtest/overlay_font.h
  *   clang -arch arm64 -mmacosx-version-min=14.0 -mcpu=apple-m1 -fobjc-arc -fno-strict-aliasing -ffp-contract=off -O1 -w \
  *     -I runtime/macos/include -I runtime/linux/include -I runtime -I /tmp/gfxtest \
- *     tools/mac/gfxtest.m runtime/macos/gpu_metal.m runtime/macos/gpu_metal_overlay.m runtime/gpu_shader.c runtime/gpu_texture.c \
+ *     tools/mac/gfxtest.m runtime/macos/gpu_metal.m runtime/macos/gpu_metal_overlay.m runtime/gpu_shader.c runtime/gpu_texture.c runtime/gpu_aspect.c \
  *     runtime/linux/win32.c runtime/macos/memory.c runtime/macos/platform.c runtime/macos/fiber.c runtime/macos/fiber_arm64.S \
  *     -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation -o /tmp/gfxtest/gfxtest
  *   /tmp/gfxtest/gfxtest [-v]          (works in a folder of its own under $TMPDIR: shader cache, screenshot;
@@ -91,7 +94,24 @@ void display_fit(unsigned w, unsigned h, unsigned *x, unsigned *y, unsigned *fw,
     *x = (w - *fw) / 2;
     *y = (h - *fh) / 2;
 }
+/* the picture's shape (gpu_aspect.c asks; test_wide changes it) */
+static float picture_aspect = 16.0f / 9;
+static int aspect_changed, hud_wide;
+float display_aspect(void) { return picture_aspect; }
+int display_aspect_take(void) { int c = aspect_changed; aspect_changed = 0; return c; }
+int display_view(void) { return VIEW_WIDE; }
+int aspect_native(void) { return picture_aspect > 16.0f / 9; }
+int hud_wide_on(void) { return hud_wide; }
+int game_fight_on(void) { return 0; }
 int display_latency(void) { return 2; }
+int display_take_latency(void) { return 0; }
+int display_overlay(void) { return 0; }
+void gpu_lat_shown_note(u64 g) { (void)g; }
+/* (no settings menu) */
+int menu_blocks_input(void) { return 0; }
+int menu_visible(void) { return 0; }
+int menu_frame(int *overlay, int f3) { (void)overlay; (void)f3; return 0; }
+void menu_draw(float w, float h) { (void)w; (void)h; }
 int kernel_watch_shared;   /* (kernel.c's: the write watch the system's own, as without SSBU_ROLLBACK_RING) */
 UINT kernel_watch_query(int who, DWORD flags, PVOID base, SIZE_T size, PVOID *addresses, ULONG_PTR *count, ULONG *granularity) {
     (void)who;
@@ -325,6 +345,10 @@ static void cs_copy(Prog *p) {
 #define RT_P    (VA0 + 0xE20000)   /* 16x16 RGBA8 at 2, sampled texel by texel */
 #define RT_Q    (VA0 + 0xE30000)   /* 16x16 RGBA8 at 2 */
 #define RT_X    (VA0 + 0xE40000)   /* 64x64 RGBA8 at 1.5: 96x96 */
+#define RT_W    (VA0 + 0x1000000)  /* 640x360 RGBA8 in a 24:9 picture: 960x360 */
+#define RT_W2   (VA0 + 0x1200000)  /* another */
+#define RT_W3   (VA0 + 0x1400000)  /* 64x64 RGBA8 in one: 64x64 */
+#define ZT_W    (VA0 + 0x1600000)  /* 640x360 Z24S8 in one */
 enum { VS_PASS = 0x0000, VS_CBUF = 0x0400, PS_COLOR = 0x0800, PS_TEXTURE = 0x0C00, CS_COPY_PROG = 0x1000, PS_ARRAY = 0x1400,
        PS_CUBE_X = 0x1800, PS_CUBE_NZ = 0x1C00, PS_3D = 0x2000, PS_DUAL = 0x2400, PS_POSITION = 0x2800, PS_TEXEL = 0x2C00 };
 
@@ -1145,6 +1169,81 @@ static void test_scale(void) {
           bmp_px(110, 25));
 }
 
+/* A picture wider than 16:9 (gpu_aspect.c's decisions, applied by gpu_metal.m): 24:9, so a 640x360 target is
+ * made 960x360 and the game's 16:9 is its host pixels 160-799. */
+static void wide_triangle(const float a[4]) {
+    vertex(VERTS, 0, -1, -1, 0.5f, a); vertex(VERTS, 1, 3, -1, 0.5f, a); vertex(VERTS, 2, -1, 3, 0.5f, a);
+    stream(VERTS, 3);
+    regs[M_VERTEX_ARRAY_COUNT] = 3;
+}
+static void test_wide(void) {
+    printf("a picture wider than 16:9\n");
+    const u32 black = RGBA(0, 0, 0, 255), red = RGBA(255, 0, 0, 255), green = RGBA(0, 255, 0, 255);
+    picture_aspect = 24.0f / 9;
+    setup(RT_W, 640, 360, 0, VS_PASS, PS_COLOR);
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    wide_triangle(RED);
+    check(draw(0), "a 2D draw over the whole screen");
+    check(read_rt(RT_W, 0) && rt_w == 960 && rt_h == 360, "a 640x360 target made at 960x360 (%ux%u)", rt_w, rt_h);
+    check(px(159, 180) == black && px(160, 180) == red && px(799, 180) == red && px(800, 180) == black,
+          "in the middle 16:9 alone (%08x %08x %08x %08x)", px(159, 180), px(160, 180), px(799, 180), px(800, 180));
+    hud_wide = 1;   /* (a fight's HUD reaches the picture's edges: the triangle goes on past the screen's right) */
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    check(draw(0), "the same in a fight");
+    read_rt(RT_W, 0);
+    check(px(159, 180) == black && px(160, 180) == red && px(959, 180) == red, "out to the picture's edge (%08x %08x %08x)", px(159, 180),
+          px(160, 180), px(959, 180));
+    hud_wide = 0;
+    regs[M_SCISSOR(0)] = 1; regs[M_SCISSOR(0) + 1] = 100 | 200 << 16; regs[M_SCISSOR(0) + 2] = 0 | 360 << 16;
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    regs[M_SCISSOR(0)] = 1;
+    check(draw(0), "a 2D draw scissored to x 100-200");
+    read_rt(RT_W, 0);
+    check(px(259, 180) == black && px(260, 180) == red && px(359, 180) == red && px(360, 180) == black,
+          "the scissor is squeezed with it: host pixels 260-359 (%08x %08x %08x %08x)", px(259, 180), px(260, 180), px(359, 180), px(360, 180));
+    /* 3D: with the depth test, on a depth target as wide */
+    setup(RT_W, 640, 360, 1, VS_PASS, PS_COLOR);
+    regs[M_ZT_A] = (u32)(ZT_W >> 32); regs[M_ZT_A + 1] = (u32)ZT_W;
+    regs[M_ZT_SIZE] = 640; regs[M_ZT_SIZE + 1] = 360;
+    regs[0x364] = fbits(1.0f);   /* (the depth cleared to) */
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    gfx_clear(regs, 1);
+    regs[M_DEPTH_TEST] = 1; regs[M_DEPTH_WRITE] = 1; regs[M_DEPTH_FUNC] = 0x201;
+    wide_triangle(GREEN);
+    check(draw(0), "a 3D draw");
+    read_rt(RT_W, 0);
+    check(px(0, 180) == green && px(959, 180) == green, "over the whole width (%08x %08x)", px(0, 180), px(959, 180));
+    check(read_rt(ZT_W, 1) && rt_w == 960 && dpx(0, 180) == 0.5f && dpx(959, 180) == 0.5f, "and its depth, %u wide (%g %g)", rt_w, dpx(0, 180),
+          dpx(959, 180));
+    /* a full-screen pass: 2D that reads a widened target covers it all */
+    textured_setup();
+    target(0, RT_W2, 640, 360, 0xD5);
+    viewport(640, 360);
+    texture_header(0x08, 2, 640, 360);
+    texture_address(RT_W);
+    check(draw(0), "a full-screen pass reading that target");
+    read_rt(RT_W2, 0);
+    check(rt_w == 960 && px(0, 180) == green && px(959, 180) == green, "over the whole width too (%08x %08x)", px(0, 180), px(959, 180));
+    /* a square target (a shadow map, a portrait) is no wider, and nothing drawn on it is squeezed */
+    setup(RT_W3, 64, 64, 0, VS_PASS, PS_COLOR);
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    wide_triangle(RED);
+    check(draw(0), "a draw into a 64x64 target");
+    read_rt(RT_W3, 0);
+    check(rt_w == 64 && px(0, 32) == red && px(63, 32) == red, "64x64 as ever (%ux%u, %08x %08x)", rt_w, rt_h, px(0, 32), px(63, 32));
+    /* back to 16:9 at a present: the widened targets are made again, the square one keeps its picture */
+    picture_aspect = 16.0f / 9;
+    aspect_changed = 1;
+    gfx_present(gpu_va_to_guest(RT_W2), 640, 360);
+    check(!read_rt(RT_W, 0) && read_rt(RT_W3, 0) && px(32, 32) == red, "at a new shape the wide targets go, the square one stays");
+    setup(RT_W, 640, 360, 0, VS_PASS, PS_COLOR);
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    wide_triangle(RED);
+    check(draw(0), "the 2D draw at 16:9 again");
+    check(read_rt(RT_W, 0) && rt_w == 640 && px(0, 180) == red && px(639, 180) == red, "a 640x360 target, all of it (%ux%u, %08x %08x)", rt_w,
+          rt_h, px(0, 180), px(639, 180));
+}
+
 /* The game's picture into the layer, and the F3 screenshot of it. */
 static void test_present(void) {
     printf("presenting\n");
@@ -1414,6 +1513,7 @@ int main(int argc, char **argv) {
         test_alpha();
         test_shared_news();
         test_unmapped();
+        test_wide();
         test_stress();
         test_present();
         test_overlay();

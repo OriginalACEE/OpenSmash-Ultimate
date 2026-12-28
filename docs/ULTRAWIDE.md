@@ -8,11 +8,11 @@ Goals agreed with the owner: the fight must stay exactly what 16:9 computes (onl
 stays in the middle 16:9, unstretched; the P1/CPU tags and the magnifying glasses sit on their fighters;
 the camera should feel like 16:9's (centred, pulling in, not showing much past the stage).
 
-**Every change reaches both renderers and every supported system** (owner, 2026-11-14). A change to the
-picture, the views or the HUD lands in Direct3D 11 and Vulkan together, and on Windows and Linux together.
+**Every change reaches every renderer and every supported system** (owner, 2026-11-14). A change to the
+picture, the views or the HUD lands in Direct3D 11, Vulkan and Metal together, and on Windows, Linux and macOS together.
 The decisions belong in shared code (`gpu_aspect.c` for the renderers, `host.c` for the game's side), and
 each back end only applies them. A change that one renderer or system can't carry yet is not done: it stays
-under [What's next](#whats-next) until it can. macOS (Metal) stays held at 16:9 until its port.
+under [What's next](#whats-next) until it can.
 
 ## HUD decisions
 
@@ -61,6 +61,10 @@ None of these blocked the first PR (#359).
   headers and resolving their symbols. Done when a Linux player has run 21:9 or 32:9 on both renderers,
   windowed and fullscreen.
 
+- **Test macOS on an ultrawide monitor**: `auto` in full screen there, and the window moved from one monitor to
+  another, were not tried (no such monitor connected). Nor were online matches, whole matches, bubbles, the pause
+  menu and Training on Metal.
+
 - **An Assist Trophy that takes the camera** (owner, 2026-11-14: one zooms in on itself and pulls the blast
   zones in; which one is not known, and there is no case to test on yet). The fight should be the same in every view (nothing the fight reads is
   written), but the zoomed view's shadow camera only moves on frames that run the game's normal framing: if the
@@ -73,17 +77,16 @@ None of these blocked the first PR (#359).
   show for a fighter the game has put in a bubble), then the rendering.
 
 - **Menus and loading screens**: a blurred fill of the side areas instead of black.
-- **Metal** (macOS): the port; until then macOS stays at 16:9.
 - **Online unlocked by default**, by [ADR 0002](adr/0002-online-held-at-16-9.md)'s evidence.
 
-## Settings and switches (Direct3D 11 and Vulkan, on Windows and Linux)
+## Settings and switches (Direct3D 11, Vulkan and Metal, on Windows, Linux and macOS)
 
 The words used here (picture shape, wide / zoomed / hybrid view, stage range, ...) are defined in
 [ULTRAWIDE-CONTEXT.md](ULTRAWIDE-CONTEXT.md).
 
 | Setting | What it does |
 | :--- | :--- |
-| `display.ini` `aspect = 16:9 \| auto \| W:H` (`SSBU_ASPECT` over it) | The picture shape, at most 32:9. 16:9 (the default): nothing changes. auto: the primary monitor's. Also in the settings menu ("Aspect ratio"): taken at the next frame, in fights too. 16:9 while an online match is set up or under way (taken before its GO!, never inside an online fight), and for the whole session on macOS (Metal not ported yet). On Linux, auto and the 21:9 / 32:9 snapping read the window's monitor through SDL. |
+| `display.ini` `aspect = 16:9 \| auto \| W:H` (`SSBU_ASPECT` over it) | The picture shape, at most 32:9. 16:9 (the default): nothing changes. auto: the primary monitor's. Also in the settings menu ("Aspect ratio"): taken at the next frame, in fights too. 16:9 while an online match is set up or under way (taken before its GO!, never inside an online fight). On Linux and macOS, auto and the 21:9 / 32:9 snapping read the window's monitor through SDL; on macOS they follow the window to another monitor. A monitor taller than 16:9 (a MacBook's own screen, 16:10) keeps the 16:9 picture, with bars above and below. |
 | `display.ini` `view = wide \| zoomed \| hybrid` (`SSBU_VIEW` over it) | The view, with a picture wider than 16:9. Default hybrid. Also in the settings menu ("Viewtype"), at once, mid-fight too. |
 | `SSBU_DEBUG_REFERENCE_VIEW=1` | The reference view: tells the game itself the picture shape. Changes fights: offline comparison only (`build\aspect_test\liked.bat`). |
 | `SSBU_DEBUG_CAMERA_HUNT`, `SSBU_DEBUG_CAM_TRACE=<n>` (`SSBU_DEBUG_CAM_TRACE_OBJ`), `SSBU_DEBUG_FRAMING_DUMP=<n>`, `SSBU_DEBUG_PANES=<text>`, `SSBU_DEBUG_PANES_MOVED=1`, F9 | Research and measurement: who writes the camera's matrices, both cameras every n fight frames, the framing camera object, the HUD's panes by name, each pane the HUD's side, arrow and TIME! rules move, which 2D draw is which. |
@@ -96,10 +99,10 @@ The words used here (picture shape, wide / zoomed / hybrid view, stage range, ..
 - `runtime/display.h`, `runtime/gpu_display.c`: the settings. `display_aspect()` is the shape the picture
   has now; the menu or `display.ini` asks for one (`display_set_aspect`), and the renderer takes it at
   its next present (`display_aspect_take`: at once offline, before GO! for an online match, never inside
-  an online fight). `display_shape_locked()`: 16:9 for the session on macOS only.
+  an online fight).
   `display_view()` / `display_set_view()`: the view, read every frame. `display_fit` fits the picture
   at the shape.
-- `runtime/gpu_aspect.c` (`gpu_aspect.h`): the renderers' decisions, in one place so the two cannot drift.
+- `runtime/gpu_aspect.c` (`gpu_aspect.h`): the renderers' decisions, in one place so they cannot drift.
   Each back end hands it a draw (`AspectDraw`) and applies the answer (`AspectDecision`).
   - `aspect_widening`: a 16:9 render target is made `shape / (16/9)` times wider (each back end's
     `scaled_size` keeps it as `Surface.wide`).
@@ -110,21 +113,29 @@ The words used here (picture shape, wide / zoomed / hybrid view, stage range, ..
     moved to the picture's edge in the zoomed and hybrid views (HUD decisions), in a fight only: menus draw
     replay thumbnails and selection frames with the same programs. The back end shifts the viewport.
   - Research: the F9 picker (`aspect_pick_next`).
-- `runtime/gpu_d3d11.c`, `runtime/gpu_vk.c`: apply them. `scaled_size` widens with `aspect_widening`; the draw
+- `runtime/gpu_d3d11.c`, `runtime/gpu_vk.c`, `runtime/macos/gpu_metal.m`: apply them. `scaled_size` widens with `aspect_widening`; the draw
   fills an `AspectDraw` (the target's widening, depth test, whether it samples a widened target, the game's
   scissor, the vertex bank 3) and sets `params.fix[0]`, the scissor and the viewport from the answer. At a
   shape change (`display_aspect_take`, at a present) every target whose size changes is released and made
-  again on its next use (they are looked up by the game's address). Both also change the render scale
-  live, the same way. Direct3D 11's research: `cam_hunt_cb`, the `aspect:` line
+  again on its next use (they are looked up by the game's address). Direct3D 11 and Vulkan also change the
+  render scale live, the same way (Metal takes it at the next start). `tools/mac/gfxtest.m` (`test_wide`) checks
+  Metal's on made-up draws. Direct3D 11's research: `cam_hunt_cb`, the `aspect:` line
   in F4's draw log.
 - `runtime/gpu_menu.c`: the settings menu's Aspect ratio and Viewtype rows (both take effect without a
   restart).
 - `runtime/gpu_window.c`, `runtime/linux/window.c`: F9 passed to the renderer. Linux: the windowed SDL window
   takes the picture's shape (at the start, and at a shape change or a new window size from the menu, never
   inside an online fight: `display_take_window_size`); `rt_monitor_shape` gives `auto` the monitor's shape.
+- `runtime/macos/window.m`: the same on macOS, where the window also keeps the picture's shape while it is
+  resized. `note_monitor` notes the shape of the window's display, and tells `gpu_display.c` when it changes
+  (`display_note_monitor`: the window moved to another display, or the display's mode changed). A shape changed
+  in full screen sizes the window once it is back.
+- `tools/hooks.txt`, "ultrawide": the game's functions `host.c` hooks, as `hookable` ones. The game calls them
+  directly, and only Windows can patch their first bytes as it runs (`hle_detour.c`); on macOS and Linux a hook
+  without a slot goes in and is never reached. A new hook here needs its line there (`tests/test_hookable.py`).
 - `runtime/hle_rb_core.c`: `net_match_on()`, whether an online match is set up or under way (ADR 0002).
 - `runtime/hle_fight_test.c`: `fight_test_frame0()`, so the camera trace's lines join the fight hash log's.
-- `runtime/host.c` (Windows and Linux; the camera hunt, `SSBU_DEBUG_CAMERA_HUNT`, Windows only):
+- `runtime/host.c` (every system; the camera hunt, `SSBU_DEBUG_CAMERA_HUNT`, Windows only):
   - `wide_camera` (each frame's end): the render camera's width `+0x164` (and `+0x16c`) set from the
     shape when wider than 16:9, written back to 16:9's once when 16:9 returns.
   - `pane_place` (nn::ui2d's Pane::CalculateGlobalMatrixSelf, `f_71000589a0`): in a fight's scene (the game's camera
@@ -405,3 +416,9 @@ What is left is under [What's next](#whats-next). Done, with what was learned:
    same as 16:9 up to GAME!; the shape switched every 7 s, the same over the whole log; the same frames
    captured on both back ends show the same layout (`build\aspect_test\auto\vkz32`, `d3z32`, `vkh32`, `d3h32`,
    `vkscyc`). Linux: compiled against the headers, not run.
+9. **Metal and macOS** (2026-12-28): `gpu_metal.m` applies `gpu_aspect.c`'s answers, the window follows the
+   shape, and the functions `host.c` hooks got hook slots (`tools/hooks.txt`). On an Apple silicon Mac, a
+   scripted Mario against a CPU Fox (`SSBU_DETERMINISTIC=1`, one seed), against 16:9: 3440:1440 hybrid the
+   same over all 906 fight frames; the shape switched every 3 s between 16:9, 21:9 and 32:9, zoomed, the same
+   over 905. Seen in those runs: the HUD, the tags and the timer in their places at 21:9 and 32:9, 60 frames a
+   second; full screen on the built-in 16:10 screen, 21:9 and `auto` (16:9 there).

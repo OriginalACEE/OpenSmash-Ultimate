@@ -58,3 +58,27 @@
 # (rollback) the Lua collector step the main loop runs while its frame has time left: hle_rb_core.c rb_gc_step sets the
 # loop limit (x20) to end the loop in a frame run again (SSBU_RB_GC_RERUN=0)
 exact-callee 71038fec40 16 words, sha256 cf7b0b812eb864d3 lua_collector_step
+
+# (ultrawide: docs/ULTRAWIDE.md) what runtime/host.c hooks for a picture wider than 16:9: where the HUD's panels go, the
+# game's camera and its framing, the HUD's world-to-screen code, and the render camera's copy for drawing. The game calls
+# them directly. Windows patches the functions' first bytes as it runs (runtime/hle_detour.c), which macOS and Linux
+# cannot: without a slot the hooks went in there and were never reached.
+hookable 71000589a0 16 words, sha256 441f29974edc114a uw_pane_global_matrix
+hookable 7100058700 16 words, sha256 261a89b3f5caa395 uw_pane_calculate
+hookable 71004fdc10 16 words, sha256 95e3999e1adcce37 uw_game_camera_update
+hookable 71004fe4f0 16 words, sha256 f7e959858ada9904 uw_game_camera_framing
+hookable 71004fec80 16 words, sha256 c235fe5bcc7dc0e4 uw_game_camera_move
+hookable 7101341670 16 words, sha256 db12d8437ff8c017 uw_hud_world_to_screen_0
+hookable 710134c690 16 words, sha256 ecaa40bce2945716 uw_hud_world_to_screen_1
+hookable 710135ccb0 16 words, sha256 11ed79a49e3d936e uw_hud_world_to_screen_2
+hookable 71013955d0 16 words, sha256 998a62f33ff0cb69 uw_hud_world_to_screen_3
+hookable 71013a3f50 16 words, sha256 114a4ef61baf8cda uw_hud_world_to_screen_4
+hookable 71013a53d0 16 words, sha256 2f1a07cb06332404 uw_hud_world_to_screen_5
+hookable 71013a67c0 16 words, sha256 096b927ab7f736b1 uw_hud_world_to_screen_6
+hookable 71013adb10 16 words, sha256 7149bec6210e3543 uw_hud_world_to_screen_7
+hookable 71013c8460 16 words, sha256 7361bc127608084d uw_hud_world_to_screen_8
+hookable 71013ca580 16 words, sha256 e616985775eeef9c uw_hud_world_to_screen_9
+hookable 71013e29d0 16 words, sha256 9b54152f991fe2a9 uw_hud_world_to_screen_10
+hookable 710142aed0 16 words, sha256 aa028d05699be559 uw_hud_world_to_screen_11
+hookable 7103555140 16 words, sha256 6cf77dff53395121 uw_render_camera_copy
+hookable 7103747820 16 words, sha256 9b10e36823628828 uw_scene_set_up

@@ -25,6 +25,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "gpu_metal.h"
 #include "kernel_watch.h"   /* (kernel_write_watch) */
+#include "gpu_aspect.h"
 #include "gpu_menu.h"
 #include <dirent.h>
 #include <math.h>
@@ -426,6 +427,7 @@ struct Surface {
     u32 width, height, format, depth;      /* the game's size: what the surface is known and matched by */
     u32 hw, hh;                            /* the host texture's size (the game's, scaled) */
     float sx, sy;                          /* hw / width, hh / height */
+    float wide;                            /* how much wider than the game's shape (gpu_aspect.c; 1: not widened) */
     MTLPixelFormat storage, view;          /* the texture's format, and how it is rendered to and sampled */
     id<MTLTexture> tex;
     id<MTLTexture> rtv;                    /* rendered to: tex, or a view of it as `view` */
@@ -626,15 +628,18 @@ static int scale_skipped(u32 w, u32 h) {
 
 /* The host size of a w x h render target. It depends on the game's size only (never the format
  * or depth), so a colour target and the depth target drawn with it always match. A target too
- * big to scale stays at the game's size. */
-static void scaled_size(u32 w, u32 h, u32 *hw, u32 *hh) {
+ * big to scale stays at the game's size. Returns the widening it applied (a picture wider than
+ * 16:9: the 16:9-shaped targets as much wider, gpu_aspect.c), 1 for none. */
+static float scaled_size(u32 w, u32 h, u32 *hw, u32 *hh) {
     *hw = w; *hh = h;
-    if (render_scale == 1.0f || scale_skipped(w, h)) return;
-    float x = (float)w * render_scale + 0.5f, y = (float)h * render_scale + 0.5f;
+    float wide = aspect_widening(w, h), scale = scale_skipped(w, h) ? 1.0f : render_scale;
+    if (scale == 1.0f && wide == 1.0f) return 1.0f;
+    float x = (float)w * scale * wide + 0.5f, y = (float)h * scale + 0.5f;
     if (x < 1) x = 1;
     if (y < 1) y = 1;
-    if (x > 16384 || y > 16384) return;
+    if (x > 16384 || y > 16384) return 1.0f;
     *hw = (u32)x; *hh = (u32)y;
+    return wide;
 }
 
 /* The host texture standing for the render target at `guest`, created on first use (cleared to
@@ -676,7 +681,7 @@ static Surface *surface(u64 guest, u32 width, u32 height, u32 format, int depth)
         }
     }
     u32 hw, hh;
-    scaled_size(width, height, &hw, &hh);
+    float wide = scaled_size(width, height, &hw, &hh);
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:storage width:hw height:hh mipmapped:NO];
     td.storageMode = MTLStorageModePrivate;
     td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
@@ -692,6 +697,7 @@ static Surface *surface(u64 guest, u32 width, u32 height, u32 format, int depth)
     s->guest = guest; s->width = width; s->height = height; s->format = format;
     s->hw = hw; s->hh = hh;
     s->sx = (float)hw / (float)width; s->sy = (float)hh / (float)height;
+    s->wide = wide;
     s->clear = depth ? 2 | (stencil ? 4 : 0) : 1;   /* (zeros, all of it) */
     s->used = ++tick;
     return s;
@@ -773,9 +779,10 @@ static void settle(Surface *s) {
 /* ---- window and device ------------------------------------------------------------------- */
 /* Debug keys, taken at the next present: F1 the overlay, F2 its details, F3 a screenshot,
  * F4 a log of the next frame's draws and its render targets, F5 depth sampling on/off, F6 a
- * 10-second sampling profile. macos/window.m passes them on (F1-F6, Cmd+1 - Cmd+6). */
+ * 10-second sampling profile, F9 the wider picture's research picker (gpu_aspect.c).
+ * macos/window.m passes them on (F1-F6 and F9, Cmd+1 - Cmd+6). */
 static volatile LONG hotkeys;
-void gfx_hotkey(int n) { if (n >= 0 && n < 6) InterlockedOr(&hotkeys, 1 << n); }
+void gfx_hotkey(int n) { if ((n >= 0 && n < 6) || n == 8) InterlockedOr(&hotkeys, 1 << n); }
 
 /* Time spent in the renderer (the outermost enter to its leave), for the overlay - from
  * rt_clock_ns, as this is twice a draw (clock.h: the system timer can be slow). */
@@ -3446,12 +3453,13 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
     Targets tg = {{0}, NULL, 0};
     u32 sel = regs[M_CT_SELECT], count = sel & 15, rt_w = 0, rt_h = 0;
     float rt_sx = 1.0f, rt_sy = 1.0f;   /* the targets' render scale: host pixels per game pixel */
+    float rt_wide = 1.0f;               /* the first colour target's widening (gpu_aspect.c) */
     for (u32 i = 0; i < count && i < 8; i++) {
         u32 ct = (sel >> (4 + 3 * i)) & 7;
         u64 va = (u64)regs[M_CT(ct)] << 32 | regs[M_CT(ct) + 1];
         if (!va || !regs[M_CT(ct) + 4]) continue;
         Surface *sf = surface(gpu_va_to_guest(va), regs[M_CT(ct) + 2], regs[M_CT(ct) + 3], regs[M_CT(ct) + 4], 0);
-        if (sf) { tg.color[i] = sf; if (!rt_w) { rt_w = sf->width; rt_h = sf->height; rt_sx = sf->sx; rt_sy = sf->sy; } }
+        if (sf) { tg.color[i] = sf; if (!rt_w) { rt_w = sf->width; rt_h = sf->height; rt_sx = sf->sx; rt_sy = sf->sy; rt_wide = sf->wide; } }
     }
     if (regs[M_ZT_SELECT] & 1) {
         u64 va = (u64)regs[M_ZT_A] << 32 | regs[M_ZT_A + 1];
@@ -3694,6 +3702,22 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
 
     bind_resources(regs, cb, SHADER_VERTEX, vs, &params, vbind);
     if (ps) bind_resources(regs, cb, SHADER_PIXEL, ps, &params, pbind);
+    if (rt_wide > 1.0f) {   /* A wider picture (gpu_aspect.c, as Direct3D 11 and Vulkan apply it): the squeeze, the 2D clip, a bubble's shift */
+        int reads_wide = 0;
+        for (u32 k = 0; k < vs->info.ntex && !reads_wide; k++) reads_wide = vbind->tex[k].surface && vbind->tex[k].surface->wide > 1.0f;
+        for (u32 k = 0; ps && k < ps->info.ntex && !reads_wide; k++) reads_wide = pbind->tex[k].surface && pbind->tex[k].surface->wide > 1.0f;
+        AspectDraw ad = {rt_wide, rt_w, rt_sx, (regs[M_DEPTH_TEST] & 1) && zt, compare_func(regs[M_DEPTH_FUNC]) == MTLCompareFunctionAlways, reads_wide,
+                         regs[M_SCISSOR(0)], regs[M_SCISSOR(0) + 1], vs, ps, vs->name, ps ? ps->name : NULL,
+                         cb[STAGE_VERTEX][3].address, cb[STAGE_VERTEX][3].size, read_gpu};
+        AspectDecision ao;
+        aspect_draw(&ad, &ao);
+        params.fix[0] *= ao.fix0;
+        if (ao.clip) { sc[0] = ao.clip_l; sc[2] = ao.clip_r; }   /* (held inside the targets below) */
+        if (ao.shift) {
+            vp.originX += ao.shift_by * vp.width / 2;
+            sc[0] = sc[1] = 0; sc[2] = sc[3] = 16384;
+        }
+    }
     GBuf *ibuf = NULL;
     u32 ioff = 0;
     MTLIndexType itype = MTLIndexTypeUInt16;
@@ -4633,6 +4657,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
     if (profile_at == -1) profile_at = getenv("SSBU_PROFILE_AT") ? atof(getenv("SSBU_PROFILE_AT")) : -2;
     if (profile_at >= 0 && rt_now_ns() > (u64)(profile_at * 1e9)) { profile_at = -2; keys |= 32; }
     if (keys & 32) profile_start(10.0);   /* F6 */
+    if (keys & 256) aspect_pick_next();   /* F9: the next kind of 2D draw left unsqueezed (gpu_aspect.c) */
     static char detail[1800], hint[640];
     static u64 last_ns, last_presented, last_drawn, last_dispatched, last_skipped, last_watch, last_busy, last_upload, last_waits, last_composed, last_composed_reused, last_reused, last_kind[4];
     u64 now = rt_now_ns();
@@ -4707,7 +4732,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
         last_inflight = gfx_stat_inflight; last_inflight_frames = gfx_stat_inflight_frames; last_present_ticks = gfx_stat_present_ticks;
     }
 
-    /* then into the window: 16:9, centred, black around it, the overlay over it. No more than
+    /* then into the window: in the picture's shape, centred, black around it, the overlay over it. No more than
      * display_latency() frames are with the GPU: the wait for the oldest, and for a drawable, is
      * what "Present blocked" counts. */
     LARGE_INTEGER p0, p1;
@@ -4799,6 +4824,15 @@ void gfx_present(u64 guest, u32 width, u32 height) {
     gpu_timer_frame();
     gpu_times_frame();
     submit(0);
+    /* A new picture shape (gpu_display.c, display_aspect_take): the 16:9-shaped targets made again at its width.
+     * Only those whose size changes: one the game drew once keeps its picture. */
+    if (display_aspect_take())
+        for (u32 i = 0; i < nsurfaces; i++) {
+            u32 w, h;
+            if (!surfaces[i].tex) continue;
+            scaled_size(surfaces[i].width, surfaces[i].height, &w, &h);
+            if (w != surfaces[i].hw || h != surfaces[i].hh) release_surface(&surfaces[i]);
+        }
     leave();
 }
 

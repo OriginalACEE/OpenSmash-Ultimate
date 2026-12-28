@@ -1118,23 +1118,21 @@ static void build(void)
         else
             snprintf(r->value, sizeof r->value, "%gx", ds.render_scale);
         note_env(r, "SSBU_RENDER_SCALE");
-        int original = !_stricmp(display_aspect_setting(), "16:9"), locked = display_shape_locked();
+        int original = !_stricmp(display_aspect_setting(), "16:9");
         r = add(R_ASPECT, K_CHOICE, W_NOW, "Aspect ratio",
                 "16:9 (original) is the game as it was made. A wider aspect ratio shows more of the stage at the sides without stretching "
                 "anything, and fights play exactly as they do at 16:9. The damage meters stay in the middle; menus and panels move to the sides. 21:9 and 32:9 match your monitor "
-                "when it is close to that shape, and auto always matches your monitor. Online matches are played at 16:9. "
-                "Not on macOS yet.");
+                "when it is close to that shape, and auto always matches your monitor. Online matches are played at 16:9.");
         snprintf(r->value, sizeof r->value, "%s%s", display_aspect_setting(), original ? " (original)" : "");
-        if (locked && !original) snprintf(r->note, sizeof r->note, "not on macOS yet");
         note_env(r, "SSBU_ASPECT");
-        r = add(R_VIEW, original || locked ? K_INFO : K_CHOICE, W_NOW, "Viewtype",
+        r = add(R_VIEW, original ? K_INFO : K_CHOICE, W_NOW, "Viewtype",
                 "wide: the game's own camera with the sides added (it can show past the stage). zoomed: the fight framed for the wider "
                 "picture, closer and kept on the stage. hybrid: wide, zoomed in just enough to keep the picture on the stage.");
         {
             int v = display_view();
             snprintf(r->value, sizeof r->value, "%s", v == VIEW_WIDE ? "wide" : v == VIEW_ZOOMED ? "zoomed" : "hybrid");
         }
-        if (original || locked) snprintf(r->note, sizeof r->note, "only wider than 16:9");
+        if (original) snprintf(r->note, sizeof r->note, "only wider than 16:9");
         note_env(r, "SSBU_VIEW");
         r = add(R_TIMER, K_CHOICE, W_NOW, "Timer position",
                 "Where the timer sits in a fight. Right is the game's own place, in the top-right corner of the picture. "
@@ -1514,12 +1512,10 @@ static void build(void)
         mods_rows(!same);
         break;
     case P_EXP: /* (features still being tried: each is saved, and takes effect at the next start; docs/adr/0001) */
-        r = add(R_UW_ONLINE, display_shape_locked() ? K_INFO : K_CHOICE, W_RESTART, "Ultrawide online",
+        r = add(R_UW_ONLINE, K_CHOICE, W_RESTART, "Ultrawide online",
                 "Experimental. Keeps your aspect ratio in online matches instead of 16:9. A mistake in this feature changes "
                 "the fight for you and your opponent, and can make the match go out of sync. Takes effect when the game starts again.");
         snprintf(r->value, sizeof r->value, "%s", on_off(display_uw_online_saved()));
-        if (display_shape_locked())
-            snprintf(r->note, sizeof r->note, "not on macOS yet");
 #ifdef _WIN32
         add(R_OPEN_LOGS, K_ACTION, W_NONE, "Open log folder",
             "Opens the folder with the game's log, play.log, so you can send it to the developers. play.prev.log is the one "

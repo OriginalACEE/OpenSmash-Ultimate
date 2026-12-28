@@ -113,7 +113,6 @@ void display_set_gpu(const char *gpu) { (void)gpu; }
 int display_renderer(void) { return RENDERER_DEFAULT; }   /* (the setting this start began with: auto, which drew with Direct3D 11) */
 /* (gpu_display.c: the picture shape, view, timer and window size, as a fresh install has them) */
 float display_aspect(void) { return 16.0f / 9; }
-int display_shape_locked(void) { return 0; }
 const char *display_aspect_setting(void) { return "16:9"; }
 void display_set_aspect(const char *text) { (void)text; }
 int display_view(void) { return VIEW_HYBRID; }

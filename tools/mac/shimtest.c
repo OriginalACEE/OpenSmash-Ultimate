@@ -1317,6 +1317,15 @@ u32 ipc_request(Cpu *c, void *session, u64 message, u64 size) { (void)c; (void)s
 void ipc_close(void *session) { (void)session; }
 int rt_window_init(void) { return 0; }
 _Noreturn void rt_window_loop(int every, void (*status)(void)) { (void)every; (void)status; for (;;) Sleep(1000); }
+/* what host.c's wider picture (docs/ULTRAWIDE.md) asks of parts not linked here: a 16:9 picture, no fight */
+float display_aspect(void) { return 16.0f / 9; }
+int display_view(void) { return 0; }
+void display_set_view(int view) { (void)view; }
+int display_timer(void) { return 0; }
+int game_fight_on(void) { return 0; }
+int net_match_on(void) { return 0; }
+long long fight_test_frame0(void) { return 0; }
+int frame_hook_add(int point, int order, void *before, void *after, void *ctx) { (void)point; (void)order; (void)before; (void)after; (void)ctx; return 1; }
 /* (PR #54's: Skyline plugins, nn::ro's lists, Discord, the mods' switch - none here) */
 GuestFn *rt_detour_entry(GuestFn *body, GuestFn *hook, int allow_new, u32 room) { (void)body; (void)hook; (void)allow_new; (void)room; return NULL; }
 u64 rt_moved_in_13_0_5(u64 at) { return at; }

@@ -1,8 +1,7 @@
 /* A picture wider than 16:9: the renderers' shared decisions (gpu_aspect.h, docs/ULTRAWIDE.md). Every
  * 16:9-shaped render target is made wider by the picture's widening (aspect_widening), so the scene shows
  * more at the sides; each draw on one is then squeezed back, clipped and moved here (aspect_draw), and
- * Direct3D 11 and Vulkan apply the same answer. */
-#ifndef __APPLE__
+ * Direct3D 11, Vulkan and Metal apply the same answer. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -113,4 +112,3 @@ void aspect_draw(const AspectDraw *d, AspectDecision *o) {
         o->clip = 0;
     } else bubble_left = 0;
 }
-#endif

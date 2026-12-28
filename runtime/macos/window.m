@@ -13,8 +13,8 @@
  * thread that started them). The pads of GameController.framework (Xbox and MFi pads over
  * Bluetooth) come and go through notifications on the main thread, which this loop runs.
  *
- * display.ini (gpu_display.c) sizes the window, in points, and picks its mode: windowed (kept
- * 16:9 while resized), or macOS's own full screen - a space of its own; the display keeps its
+ * display.ini (gpu_display.c) sizes the window, in points, and picks its mode: windowed (kept in
+ * the picture's shape while resized), or macOS's own full screen - a space of its own; the display keeps its
  * mode, and Game Mode turns on - for borderless and fullscreen alike. F11 or Option+Return
  * switches between the two, as F11 and Alt+Enter do on Windows; so do the Window menu's Toggle
  * Full Screen (Ctrl+Cmd+F, fn+F) and the window's green button, which are macOS's. The debug keys
@@ -59,6 +59,7 @@ static int cursor_hidden;
 static Uint64 mouse_moved_at;
 static id activity;                 /* (App Nap stays off while this is held: for good) */
 static volatile CGDirectDisplayID display_id;   /* the window's display, for display pacing */
+static volatile float monitor_shape;            /* its shape, width over height (rt_monitor_shape) */
 
 /* ---- display.ini's window ----------------------------------------------------------------- */
 /* The window's inside in pixels: the layer's drawables are made that size, and the renderer's
@@ -71,6 +72,42 @@ static void note_size(void) {
     if (density > 0) layer.contentsScale = density;
     layer.drawableSize = CGSizeMake(w, h);
     display_note_size((unsigned)w, (unsigned)h);
+}
+
+/* The shape of the window's display, which the picture's follows (display.ini aspect = auto, 21:9,
+ * 32:9): kept here, as SDL is asked on this thread only and the renderer wants to know. */
+static void note_monitor(void) {
+    SDL_Rect b;
+    if (!SDL_GetDisplayBounds(window ? SDL_GetDisplayForWindow(window) : SDL_GetPrimaryDisplay(), &b) || b.w <= 0 || b.h <= 0) return;
+    float shape = (float)b.w / (float)b.h;
+    if (shape == monitor_shape) return;
+    monitor_shape = shape;
+    display_note_monitor();
+}
+float rt_monitor_shape(void) { return monitor_shape; }
+
+/* w x h made smaller, in the same shape, if the whole window, title bar and all, would not fit the
+ * display (1: it was). */
+static int fit_display(SDL_DisplayID display, int *w, int *h) {
+    SDL_Rect usable;
+    if (!SDL_GetDisplayUsableBounds(display, &usable) || usable.w <= 640 || usable.h <= 400) return 0;
+    double fit = fmin((usable.w - 16.0) / *w, (usable.h - 48.0) / *h);
+    if (fit >= 1) return 0;
+    *w = (int)(*w * fit);
+    *h = (int)(*h * fit);
+    return 1;
+}
+
+/* (a new picture shape) the window w x h, around the same centre, and kept in that shape as it is resized */
+static void follow_shape(int w, int h) {
+    int x, y, ow, oh;
+    SDL_GetWindowPosition(window, &x, &y);
+    SDL_GetWindowSize(window, &ow, &oh);
+    float shape = (float)w / (float)h;
+    fit_display(SDL_GetDisplayForWindow(window), &w, &h);
+    SDL_SetWindowAspectRatio(window, shape, shape);
+    SDL_SetWindowSize(window, w, h);
+    SDL_SetWindowPosition(window, x + (ow - w) / 2, y + (oh - h) / 2);
 }
 
 /* The refresh rate of the window's display (and which display it is: display pacing). */
@@ -163,7 +200,7 @@ void *rt_metal_layer(void) { return (__bridge void *)layer; }
 static void key_down(const SDL_KeyboardEvent *k) {
     SDL_Scancode s = k->scancode;
     int cmd = (k->mod & SDL_KMOD_GUI) != 0, ctrl = (k->mod & SDL_KMOD_CTRL) != 0;
-    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F6) gfx_hotkey(s - SDL_SCANCODE_F1);
+    if ((s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F6) || s == SDL_SCANCODE_F9) gfx_hotkey(s - SDL_SCANCODE_F1);   /* (F9: gpu_aspect.c's research picker) */
     else if (cmd && !ctrl && s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_6) gfx_hotkey(s - SDL_SCANCODE_1);
     if (s == SDL_SCANCODE_F11 || ((s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER) && (k->mod & SDL_KMOD_ALT)) ||
         (s == SDL_SCANCODE_F && cmd && ctrl && !menu_full_screen))
@@ -214,17 +251,14 @@ int rt_window_init(void) {
         return 0;
     }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "[audio] SDL could not start audio: %s\n", SDL_GetError());
+    note_monitor();
+    float shape = display_aspect();
     int width, height;
     display_window_size(&width, &height);
-    SDL_Rect usable;   /* (the whole window on the screen it opens on, title bar and all) */
-    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 640 && usable.h > 400) {
-        double fit = fmin((usable.w - 16.0) / width, (usable.h - 48.0) / height);
-        if (fit < 1) {
-            fprintf(stderr, "[display] a %dx%d window is too big for the screen: %dx%d\n", width, height, (int)(width * fit), (int)(height * fit));
-            width = (int)(width * fit);
-            height = (int)(height * fit);
-        }
-    }
+    width = (int)((float)height * shape + 0.5f);   /* (the picture's shape: no bars when windowed) */
+    int asked_w = width, asked_h = height;
+    if (fit_display(SDL_GetPrimaryDisplay(), &width, &height))   /* (the whole window on the screen it opens on) */
+        fprintf(stderr, "[display] a %dx%d window is too big for the screen: %dx%d\n", asked_w, asked_h, width, height);
     window = SDL_CreateWindow("Super Smash Bros. Ultimate (native)", width, height,
                               SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!window) {
@@ -247,7 +281,7 @@ int rt_window_init(void) {
     layer.opaque = YES;
     nswindow = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
     SDL_SetWindowMinimumSize(window, 640, 360);
-    SDL_SetWindowAspectRatio(window, 16.0f / 9, 16.0f / 9);   /* (a window keeps the picture's shape while resized) */
+    SDL_SetWindowAspectRatio(window, shape, shape);   /* (a window keeps the picture's shape while resized) */
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     if (display_window_mode() != DISPLAY_WINDOWED) set_full(1);
     SDL_ShowWindow(window);
@@ -296,7 +330,7 @@ _Noreturn void rt_window_loop(int every, void (*status)(void)) {
             case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: note_size(); break;
             case SDL_EVENT_WINDOW_MOVED:
             case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-            case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: note_refresh(); break;
+            case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: note_refresh(); note_monitor(); break;
             case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: full = 1; fprintf(stderr, "[display] full screen\n"); break;
             case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: full = 0; fprintf(stderr, "[display] windowed\n"); break;
             case SDL_EVENT_WINDOW_MOUSE_LEAVE: show_pointer(); break;
@@ -337,6 +371,12 @@ _Noreturn void rt_window_loop(int every, void (*status)(void)) {
         Uint64 now = SDL_GetTicks();
         int asked = display_take_mode();   /* (the settings menu: borderless and fullscreen are both macOS's full screen) */
         if (window && asked >= 0) set_full(asked != DISPLAY_WINDOWED);
+        static int shape_w, shape_h;   /* (the window's size in a new picture shape, taken once it is no longer full screen) */
+        display_take_window_size(&shape_w, &shape_h);
+        if (window && shape_w && !full && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) {
+            follow_shape(shape_w, shape_h);
+            shape_w = 0;
+        }
         if (window) {
             menu_text_input();
             idle_pointer(now);

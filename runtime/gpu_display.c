@@ -86,7 +86,7 @@ static const char DEFAULT_INI[] =
     ";   borderless: no frame, covering the monitor the window is on.\n"
     ";   fullscreen: borderless and always on top (the monitor keeps its resolution).\n"
 #elif defined __APPLE__
-    ";   windowed:   a normal window, kept 16:9 while you resize it.\n"
+    ";   windowed:   a normal window, kept in the picture's shape (aspect, below) while you resize it.\n"
     ";   borderless, fullscreen: macOS's full screen, a space of its own on the window's display (it keeps\n"
     ";               its resolution, and Game Mode turns on): what the window's green button does.\n"
     "; Option+Return or Ctrl+Cmd+F (also fn+F, and F11 if macOS leaves it to the game) switches between\n"
@@ -452,29 +452,14 @@ Pacing display_pacing(void) { load(); return cfg.pacing; }
 const char *display_gpu(void) { load(); return cfg.gpu; }
 float display_render_scale(void) { load(); return cfg.render_scale; }
 int display_renderer(void) { load(); return cfg.renderer; }
-/* The picture shape (display.ini aspect, SSBU_ASPECT over it): "W:H", a number, or auto (the primary
- * monitor's shape); 16:9 for anything not wider, at most 32:9 (the widest supported). 16:9 for online
- * matches (display_aspect_take) and, for the whole session, on macOS (Metal not ported yet): display_shape_locked. */
+/* The picture shape (display.ini aspect, SSBU_ASPECT over it): "W:H", a number, or auto (the monitor's
+ * shape: Windows the primary one's, Linux and macOS the window's own); 16:9 for anything not wider, at
+ * most 32:9 (the widest supported). 16:9 for online matches (display_aspect_take). */
 int game_fight_on(void);     /* (hle_fight_test.c) */
 static void window_follow_shape(void);   /* (the window section: a windowed window takes the new shape) */
 static volatile LONG size_pending;       /* (the menu's window size: the window's timer takes it, after an online fight) */
 static volatile LONG window_sizing;      /* (Windows: the window or its edge being dragged) */
 int display_window_sizing(void) { return window_sizing; }
-int net_match_now(void);     /* (host.c: a networked match set up or under way) */
-int display_shape_locked(void) {
-    static int locked = -1;
-    if (locked < 0) {
-        load();
-#ifdef __APPLE__
-        locked = 1;   /* (Direct3D 11 and Vulkan draw wider pictures, on Windows and Linux; Metal not yet) */
-#else
-        locked = 0;
-#endif
-        if (locked && _stricmp(cfg.aspect, "16:9"))
-            fprintf(stderr, "[display] picture shape 16:9 (aspect = %s set): not on macOS yet\n", cfg.aspect);
-    }
-    return locked;
-}
 /* The shape a setting names on a monitor of shape `monitor` (0: unknown). "21:9" is a name for several
  * shapes (2560x1080 is 2.37, 3440x1440 2.39, true 21:9 2.33: docs/ULTRAWIDE-CONTEXT.md), so a shape in
  * one of these ranges takes the monitor's own when that is in the same range: no bars in fullscreen. */
@@ -494,8 +479,8 @@ static float shape_of(const char *e) {
 #ifdef _WIN32
     int mw = GetSystemMetrics(SM_CXSCREEN), mh = GetSystemMetrics(SM_CYSCREEN);   /* ponytail: the primary monitor's; the window's own if that matters */
     if (mw > 0 && mh > 0) monitor = (float)mw / (float)mh;
-#elif defined(__linux__)
-    float rt_monitor_shape(void);   /* (linux/window.c: the window's monitor, 0 before SDL's video starts) */
+#else
+    float rt_monitor_shape(void);   /* (linux/window.c, macos/window.m: the window's monitor, 0 before SDL's video starts) */
     monitor = rt_monitor_shape();
 #endif
     return shape_for(e, monitor);
@@ -507,7 +492,7 @@ static volatile float shape_now, shape_want;
 float display_aspect(void) {
     if (shape_now == 0) {
         load();
-        shape_want = display_shape_locked() ? 16.0f / 9 : shape_of(cfg.aspect);
+        shape_want = shape_of(cfg.aspect);
         shape_now = shape_want;
         if (shape_now != 16.0f / 9) fprintf(stderr, "[display] picture shape %.4g (aspect = %s), view %s\n", shape_now, cfg.aspect,
                                             cfg.view == VIEW_WIDE ? "wide" : cfg.view == VIEW_ZOOMED ? "zoomed" : "hybrid");
@@ -519,12 +504,12 @@ int display_aspect_take(void) {
     /* SSBU_TEST_ASPECT_CYCLE=<s> (test): 16:9, 21:9 and 32:9 asked for in turn, every s seconds */
     static double cycle = -1;
     if (cycle < 0) { const char *e = getenv("SSBU_TEST_ASPECT_CYCLE"); cycle = e ? atof(e) : 0; }
-    if (cycle > 0 && !display_shape_locked()) {
+    if (cycle > 0) {
         static const float SHAPES[] = {16.0f / 9, 21.0f / 9, 32.0f / 9};
         shape_want = SHAPES[(unsigned long long)((double)rt_now_ns() / (cycle * 1e9)) % 3];
     }
     static int for_online;   /* (the shape now is the one taken for an online match) */
-    int net = !display_shape_locked() && net_match_now(), online = net && !cfg.uw_online;
+    int net = net_match_now(), online = net && !cfg.uw_online;
     static int was_net;
     if (net != was_net) {   /* (the shape and view of each online match, in the log: docs/adr/0002) */
         was_net = net;
@@ -551,8 +536,11 @@ void display_set_uw_online(int on) { uw_online_saved = on != 0; }
 void display_set_aspect(const char *text) {
     display_aspect();
     snprintf(cfg.aspect, sizeof cfg.aspect, "%s", text);
-    if (!display_shape_locked()) shape_want = shape_of(text);   /* (taken at the next frame: display_aspect_take) */
+    shape_want = shape_of(text);   /* (taken at the next frame: display_aspect_take) */
 }
+#ifdef __APPLE__
+void display_note_monitor(void) { if (shape_now != 0) shape_want = shape_of(cfg.aspect); }
+#endif
 void display_set_view(int view) { load(); cfg.view = view; }   /* (at once: the views read it every frame) */
 int display_timer(void) { load(); return cfg.timer; }
 void display_set_timer(int timer) { load(); cfg.timer = timer; }   /* (at once: the HUD reads it every frame) */

@@ -444,9 +444,7 @@ static void hunt_scan(Cpu *c, const u64 args[8], void *ctx) {
 void camera_hunt_watch(u64 guest) { (void)guest; }   /* (SSBU_DEBUG_CAMERA_HUNT: Windows only, a research tool) */
 #endif
 
-/* ---- ultrawide (docs/ULTRAWIDE.md): the views and the HUD for a picture wider than 16:9, on Windows and
- * Linux (macOS is held at 16:9: display_shape_locked) ---------------------------------------------- */
-#ifndef __APPLE__
+/* ---- ultrawide (docs/ULTRAWIDE.md): the views and the HUD for a picture wider than 16:9 ------------ */
 #include <math.h>
 #include "frame_hooks.h"
 
@@ -1118,10 +1116,6 @@ static void hook_hud_projection(void) {
     }
     printf("[aspect] the HUD's world-to-screen given 16:9: %d of %d functions\n", n, (int)NHUD);
 }
-
-#else
-int net_match_now(void) { return 0; }   /* (macOS: held at 16:9) */
-#endif   /* (ultrawide) */
 
 #ifdef _WIN32
 static LONG CALLBACK hunt_fault(EXCEPTION_POINTERS *e) {
@@ -2263,10 +2257,9 @@ static DWORD WINAPI guest_main(LPVOID unused) {
     c->x[1] = 0;
     c->x[2] = rt_native(exception_handler_ready, "exception_handler_ready");
     c->x[3] = rt_native(call_initializers, "call_initializers");
-#ifndef __APPLE__   /* (ultrawide: Windows and Linux) */
-    if (!display_shape_locked()) hook_hud_projection();
+    hook_hud_projection();   /* (ultrawide) */
     hook_hud_anchors();   /* (the timer's place is a setting at any shape; the widening parts wait for a wider picture) */   /* (the shape can change between fights: in from the start, passing through at 16:9) */
-    int views = !display_shape_locked() && !getenv("SSBU_DEBUG_REFERENCE_VIEW");   /* (every view's hooks: view and shape can change) */
+    int views = !getenv("SSBU_DEBUG_REFERENCE_VIEW");   /* (every view's hooks: view and shape can change) */
     if (!views && (getenv("SSBU_DEBUG_FRAMING_DUMP") || getenv("SSBU_DEBUG_REFERENCE_VIEW"))) hook_framing_dump();
     if (views) {
         u64 orig = rt_hook_function(0x71004fdc10ull, rt_native(shadow_update, "ultrawide shadow camera"));
@@ -2286,7 +2279,6 @@ static DWORD WINAPI guest_main(LPVOID unused) {
         if (prep) prep_orig = rt_lookup(prep);
         printf("[aspect] wide framing for the picture: %s (main+0x3555140)\n", orig ? "on" : "NOT hooked");
     }
-#endif
     phase = "SDK initialisation (nn::init::Start)";
     printf("[boot] nn::init::Start\n");
     fflush(stdout);
@@ -2661,14 +2653,11 @@ int main(int argc, char **argv) {
 #endif
     rt_window_init();   /* (SDL wants its window and events on the main thread, which then runs them) */
 #endif
-#ifndef __APPLE__   /* (ultrawide: Windows and Linux; on Linux after the window, so "auto" knows the monitor) */
-    if (!display_shape_locked()) {
-        frame_hook_add(FRAME_HOOK_END, 300, NULL, wide_camera, NULL);
-        frame_hook_add(FRAME_HOOK_END, 300, NULL, net_match_watch, NULL);
-        printf("[aspect] native: the fight camera and its framing told %.4g\n", display_aspect());
-    }
+    /* (ultrawide; on Linux and macOS after the window, so "auto" knows the monitor) */
+    frame_hook_add(FRAME_HOOK_END, 300, NULL, wide_camera, NULL);
+    frame_hook_add(FRAME_HOOK_END, 300, NULL, net_match_watch, NULL);
+    printf("[aspect] native: the fight camera and its framing told %.4g\n", display_aspect());
     if (getenv("SSBU_DEBUG_CAM_TRACE")) frame_hook_add(FRAME_HOOK_END, 300, NULL, cam_trace, NULL);
-#endif
     /* Guest call depth becomes host call depth, so the guest runs on a thread with a large stack. */
     HANDLE t = CreateThread(NULL, 512ull << 20, guest_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
 #ifdef _WIN32

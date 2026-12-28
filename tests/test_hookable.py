@@ -11,6 +11,7 @@ import io
 from pathlib import Path
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -185,9 +186,14 @@ class HookList(unittest.TestCase):
                     return recomp.tools_fingerprint()
             self.assertNotEqual(fingerprint('hookable 7100001000 name\n'), fingerprint('exact-callee 7100001000 name\n'))
 
-    def test_the_repositorys_list_has_none(self):
-        """(The game's C is generated as before: tests/test_hook_list.py checks the list parses.)"""
-        self.assertFalse([e for e in recomp.hook_list() if e[0] == 'hookable'])
+    def test_the_repositorys_list(self):
+        """Every function runtime/host.c hooks for a picture wider than 16:9 (docs/ULTRAWIDE.md), and nothing else:
+        without a slot macOS and Linux never reach the hook (runtime/hle_detour.c patches code on Windows alone)."""
+        host = (ROOT / 'runtime' / 'host.c').read_text(encoding='utf-8')
+        funcs = re.search(r'hud_proj_fns\[\w*\]\s*=\s*\{(.*?)\}', host, re.S)
+        hooked = {int(a, 16) for a in re.findall(r'rt_hook_function\(0x([0-9a-f]+)ull', host)}
+        hooked |= {int(a, 16) for a in re.findall(r'0x([0-9a-f]+)ull', funcs[1])}
+        self.assertEqual({e[1] for e in recomp.hook_list() if e[0] == 'hookable'}, hooked)
 
 
 class Resolve(unittest.TestCase):
