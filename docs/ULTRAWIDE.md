@@ -62,8 +62,12 @@ None of these blocked the first PR (#359).
   windowed and fullscreen.
 
 - **Test macOS on an ultrawide monitor**: `auto` in full screen there, and the window moved from one monitor to
-  another, were not tried (no such monitor connected). Nor were online matches, whole matches, bubbles, the pause
-  menu and Training on Metal.
+  another, were not tried (no such monitor connected). Nor were online matches, bubbles and Training on Metal,
+  at any shape.
+
+- **A picture taller than 16:9 in Direct3D 11 and Vulkan** (16:10 laptops, 4:3 monitors): Metal only for now, so
+  `LEAST_SHAPE` (`gpu_display.c`) holds the others at 16:9. The decisions are shared (`gpu_aspect.c`, `host.c`);
+  what is missing in each back end is the taller targets in `scaled_size`, `fix1` and `clip_rows`.
 
 - **An Assist Trophy that takes the camera** (owner, 2026-11-14: one zooms in on itself and pulls the blast
   zones in; which one is not known, and there is no case to test on yet). The fight should be the same in every view (nothing the fight reads is
@@ -86,7 +90,7 @@ The words used here (picture shape, wide / zoomed / hybrid view, stage range, ..
 
 | Setting | What it does |
 | :--- | :--- |
-| `display.ini` `aspect = 16:9 \| auto \| W:H` (`SSBU_ASPECT` over it) | The picture shape, at most 32:9. 16:9 (the default): nothing changes. auto: the primary monitor's. Also in the settings menu ("Aspect ratio"): taken at the next frame, in fights too. 16:9 while an online match is set up or under way (taken before its GO!, never inside an online fight). On Linux and macOS, auto and the 21:9 / 32:9 snapping read the window's monitor through SDL; on macOS they follow the window to another monitor. A monitor taller than 16:9 (a MacBook's own screen, 16:10) keeps the 16:9 picture, with bars above and below. |
+| `display.ini` `aspect = 16:9 \| auto \| W:H` (`SSBU_ASPECT` over it) | The picture shape, at most 32:9; on macOS also taller than 16:9, down to 4:3. 16:9 (the default): nothing changes. auto: the primary monitor's. Also in the settings menu ("Aspect ratio"): taken at the next frame, in fights too. 16:9 while an online match is set up or under way (taken before its GO!, never inside an online fight). On Linux and macOS, auto and the 21:9 / 32:9 snapping read the window's monitor through SDL; on macOS they follow the window to another monitor. A monitor taller than 16:9 (a MacBook's own screen, 16:10) gets a taller picture on macOS (below); on Windows and Linux it keeps the 16:9 one, with bars above and below. |
 | `display.ini` `view = wide \| zoomed \| hybrid` (`SSBU_VIEW` over it) | The view, with a picture wider than 16:9. Default hybrid. Also in the settings menu ("Viewtype"), at once, mid-fight too. |
 | `SSBU_DEBUG_REFERENCE_VIEW=1` | The reference view: tells the game itself the picture shape. Changes fights: offline comparison only (`build\aspect_test\liked.bat`). |
 | `SSBU_DEBUG_CAMERA_HUNT`, `SSBU_DEBUG_CAM_TRACE=<n>` (`SSBU_DEBUG_CAM_TRACE_OBJ`), `SSBU_DEBUG_FRAMING_DUMP=<n>`, `SSBU_DEBUG_PANES=<text>`, `SSBU_DEBUG_PANES_MOVED=1`, F9 | Research and measurement: who writes the camera's matrices, both cameras every n fight frames, the framing camera object, the HUD's panes by name, each pane the HUD's side, arrow and TIME! rules move, which 2D draw is which. |
@@ -130,6 +134,13 @@ The words used here (picture shape, wide / zoomed / hybrid view, stage range, ..
   resized. `note_monitor` notes the shape of the window's display, and tells `gpu_display.c` when it changes
   (`display_note_monitor`: the window moved to another display, or the display's mode changed). A shape changed
   in full screen sizes the window once it is back.
+- **A picture taller than 16:9** (macOS): `aspect_widening` is under 1, and the 16:9-shaped targets are made
+  taller instead of wider; 2D is squeezed and clipped in y (`fix1`, `clip_rows`). The render camera's field of
+  view (+0x160) is opened as much just before the game builds its projection and culling (`tall_fov`), so the
+  sides show what 16:9 shows. The HUD's world-to-screen gets 16:9's y scale back (`hud_call`), and panels
+  against the screen's top or bottom go to the picture's, the damage meters with them (`pane_edge`). One view,
+  the game's own camera; bubbles stay at the 16:9 edges. In full screen `note_monitor` takes the window's own
+  shape: macOS keeps it below the camera housing.
 - `tools/hooks.txt`, "ultrawide": the game's functions `host.c` hooks, as `hookable` ones. The game calls them
   directly, and only Windows can patch their first bytes as it runs (`hle_detour.c`); on macOS and Linux a hook
   without a slot goes in and is never reached. A new hook here needs its line there (`tests/test_hookable.py`).
@@ -422,3 +433,8 @@ What is left is under [What's next](#whats-next). Done, with what was learned:
    same over all 906 fight frames; the shape switched every 3 s between 16:9, 21:9 and 32:9, zoomed, the same
    over 905. Seen in those runs: the HUD, the tags and the timer in their places at 21:9 and 32:9, 60 frames a
    second; full screen on the built-in 16:10 screen, 21:9 and `auto` (16:9 there).
+10. **Taller than 16:9** (2026-12-28, macOS): `auto` in full screen on a MacBook's own screen (3456 x 2168
+   below the camera housing, 1.594). The same scripted fight as 16:9's over 897 frames; switched every 2 s
+   between 16:9, 21:9, 32:9 and 16:10, the same over 906. Seen, the picture out to every edge: a whole timed
+   match, the pause menu, TIME!, the winner's pose, the results. The menus and the "new foe" screen keep 16:9;
+   so does the wipe from the fight to the results, the scene showing above and below it for a moment.

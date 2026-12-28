@@ -1,7 +1,8 @@
 /* A picture wider than 16:9: the renderers' shared decisions (gpu_aspect.h, docs/ULTRAWIDE.md). Every
  * 16:9-shaped render target is made wider by the picture's widening (aspect_widening), so the scene shows
  * more at the sides; each draw on one is then squeezed back, clipped and moved here (aspect_draw), and
- * Direct3D 11, Vulkan and Metal apply the same answer. */
+ * Direct3D 11, Vulkan and Metal apply the same answer. A picture taller than 16:9 (Metal) is the same
+ * turned on its side: taller targets, more above and below, the squeeze and the clip in y. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,8 +36,8 @@ void aspect_pick_next(void) {
 }
 
 void aspect_draw(const AspectDraw *d, AspectDecision *o) {
-    o->fix0 = 1.0f; o->clip = 0; o->shift = 0; o->shift_by = 0;
-    if (d->wide <= 1.0f) return;
+    o->fix0 = o->fix1 = 1.0f; o->clip = o->clip_rows = 0; o->shift = 0; o->shift_by = 0;
+    if (d->wide == 1.0f) return;
     /* On a widened target every draw is squeezed back to the game's 16:9 shape (x times 16:9 over the
      * aspect: 3D then keeps its proportions and shows more at the sides; the HUD sits in the middle 16:9,
      * over the fighters its tags follow), except a full-screen pass, which must cover the whole width: one
@@ -56,6 +57,19 @@ void aspect_draw(const AspectDraw *d, AspectDecision *o) {
         if (k == pick) squeeze = 0;
     }
     if (!squeeze) return;
+    if (d->wide < 1.0f) {   /* a taller picture: in y, about the middle; the bubbles stay at the 16:9 edges */
+        o->fix1 = d->wide;
+        if (d->depth_on) return;
+        float cy = (float)d->rt_h / 2, reach = hud_wide_on() ? cy / d->wide : cy, t = cy - reach, b = cy + reach;
+        if (d->scissor & 1) {   /* (one reaching an edge of the game's screen reaches the picture's, as below) */
+            if (d->scissor_t > 0) t = (float)d->scissor_t;
+            if (d->scissor_b < (int)d->rt_h) b = (float)d->scissor_b;
+        }
+        o->clip_rows = 1;
+        o->clip_t = (int)floorf((cy + (t - cy) * d->wide) * d->rt_sy);
+        o->clip_b = (int)ceilf((cy + (b - cy) * d->wide) * d->rt_sy);
+        return;
+    }
     o->fix0 = 1.0f / d->wide;
     if (d->depth_on) return;   /* (3D keeps the full width) */
     /* A 2D draw (no depth test: the HUD, menus) stays inside the middle 16:9: the game parks hidden panels

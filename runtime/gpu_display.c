@@ -180,6 +180,9 @@ static const char DEFAULT_INI[] =
     ";   The picture's shape. 16:9 is the game as it was made. A wider shape shows more at the sides\n"
     ";   without stretching anything, and fights play exactly as at 16:9. 21:9 and 32:9 match the\n"
     ";   monitor when it is close to that shape; auto is the monitor's. Online matches are at 16:9.\n"
+#ifdef __APPLE__
+    ";   On a screen taller than 16:9 (a MacBook's own) auto shows more above and below instead.\n"
+#endif
     "aspect = 16:9\n"
     "; view = wide | zoomed | hybrid (with a picture wider than 16:9)\n"
     ";   wide:   the 16:9 view with the sides added at the same zoom (it can show past the stage).\n"
@@ -454,7 +457,13 @@ float display_render_scale(void) { load(); return cfg.render_scale; }
 int display_renderer(void) { load(); return cfg.renderer; }
 /* The picture shape (display.ini aspect, SSBU_ASPECT over it): "W:H", a number, or auto (the monitor's
  * shape: Windows the primary one's, Linux and macOS the window's own); 16:9 for anything not wider, at
- * most 32:9 (the widest supported). 16:9 for online matches (display_aspect_take). */
+ * most 32:9 (the widest supported). On macOS also taller ones, down to 4:3: a MacBook's own screen is about
+ * 16:10. 16:9 for online matches (display_aspect_take). */
+#ifdef __APPLE__
+#define LEAST_SHAPE (4.0f / 3)
+#else
+#define LEAST_SHAPE (16.0f / 9)   /* (Direct3D 11 and Vulkan do not apply a taller picture's squeeze: gpu_aspect.h) */
+#endif
 int game_fight_on(void);     /* (hle_fight_test.c) */
 static void window_follow_shape(void);   /* (the window section: a windowed window takes the new shape) */
 static volatile LONG size_pending;       /* (the menu's window size: the window's timer takes it, after an online fight) */
@@ -472,6 +481,7 @@ static float shape_for(const char *e, float monitor) {
     for (int i = 0; i < 2; i++)
         if (a >= RANGES[i][0] && a <= RANGES[i][1] && monitor >= RANGES[i][0] && monitor <= RANGES[i][1]) a = monitor;
     if (a > 32.0f / 9) a = 32.0f / 9;
+    if (a > 0 && a < 16.0f / 9 - 1e-3f) return a > LEAST_SHAPE ? a : LEAST_SHAPE;
     return a > 16.0f / 9 + 1e-3f ? a : 16.0f / 9;
 }
 static float shape_of(const char *e) {
@@ -501,12 +511,16 @@ float display_aspect(void) {
 }
 int display_aspect_take(void) {
     display_aspect();
-    /* SSBU_TEST_ASPECT_CYCLE=<s> (test): 16:9, 21:9 and 32:9 asked for in turn, every s seconds */
+    /* SSBU_TEST_ASPECT_CYCLE=<s> (test): 16:9, 21:9 and 32:9 (macOS: 16:10 too) asked for in turn, every s seconds */
     static double cycle = -1;
     if (cycle < 0) { const char *e = getenv("SSBU_TEST_ASPECT_CYCLE"); cycle = e ? atof(e) : 0; }
     if (cycle > 0) {
+#ifdef __APPLE__
+        static const float SHAPES[] = {16.0f / 9, 21.0f / 9, 32.0f / 9, 16.0f / 10};
+#else
         static const float SHAPES[] = {16.0f / 9, 21.0f / 9, 32.0f / 9};
-        shape_want = SHAPES[(unsigned long long)((double)rt_now_ns() / (cycle * 1e9)) % 3];
+#endif
+        shape_want = SHAPES[(unsigned long long)((double)rt_now_ns() / (cycle * 1e9)) % (sizeof SHAPES / sizeof *SHAPES)];
     }
     static int for_online;   /* (the shape now is the one taken for an online match) */
     int net = net_match_now(), online = net && !cfg.uw_online;

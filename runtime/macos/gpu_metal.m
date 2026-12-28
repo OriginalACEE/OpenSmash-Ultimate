@@ -427,7 +427,7 @@ struct Surface {
     u32 width, height, format, depth;      /* the game's size: what the surface is known and matched by */
     u32 hw, hh;                            /* the host texture's size (the game's, scaled) */
     float sx, sy;                          /* hw / width, hh / height */
-    float wide;                            /* how much wider than the game's shape (gpu_aspect.c; 1: not widened) */
+    float wide;                            /* how much wider than the game's shape (gpu_aspect.c; 1: not widened, under 1: taller) */
     MTLPixelFormat storage, view;          /* the texture's format, and how it is rendered to and sampled */
     id<MTLTexture> tex;
     id<MTLTexture> rtv;                    /* rendered to: tex, or a view of it as `view` */
@@ -629,12 +629,12 @@ static int scale_skipped(u32 w, u32 h) {
 /* The host size of a w x h render target. It depends on the game's size only (never the format
  * or depth), so a colour target and the depth target drawn with it always match. A target too
  * big to scale stays at the game's size. Returns the widening it applied (a picture wider than
- * 16:9: the 16:9-shaped targets as much wider, gpu_aspect.c), 1 for none. */
+ * 16:9: the 16:9-shaped targets as much wider, gpu_aspect.c; under 1: taller instead), 1 for none. */
 static float scaled_size(u32 w, u32 h, u32 *hw, u32 *hh) {
     *hw = w; *hh = h;
     float wide = aspect_widening(w, h), scale = scale_skipped(w, h) ? 1.0f : render_scale;
     if (scale == 1.0f && wide == 1.0f) return 1.0f;
-    float x = (float)w * scale * wide + 0.5f, y = (float)h * scale + 0.5f;
+    float x = (float)w * scale * (wide > 1.0f ? wide : 1.0f) + 0.5f, y = (float)h * scale / (wide < 1.0f ? wide : 1.0f) + 0.5f;
     if (x < 1) x = 1;
     if (y < 1) y = 1;
     if (x > 16384 || y > 16384) return 1.0f;
@@ -3506,10 +3506,12 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      * is the window area itself for a lower-left origin and its mirror image for an upper-left one. */
     int flipped = (!lower_left) != ((regs[M_WINDOW_ORIGIN] >> 4) & 1);
     i32 sc[4] = {0, 0, 16384, 16384};   /* left, top, right, bottom ("no scissor": all of it) */
+    i32 rows[2] = {0, 16384};           /* (its top and bottom in the game's pixels: gpu_aspect.c) */
     if (regs[M_SCISSOR(0)] & 1) {
         u32 h = regs[M_SCISSOR(0) + 1], v = regs[M_SCISSOR(0) + 2];
         sc[0] = (i32)(h & 0xFFFF); sc[1] = (i32)(v & 0xFFFF); sc[2] = (i32)(h >> 16); sc[3] = (i32)(v >> 16);
         if (lower_left) { i32 t = (i32)rt_h - sc[3]; sc[3] = (i32)rt_h - sc[1]; sc[1] = t; }
+        rows[0] = sc[1]; rows[1] = sc[3];
         /* scaled outwards: at a fractional scale neighbouring rectangles overlap by a pixel
          * rather than leaving a gap between them */
         sc[0] = (i32)floorf((float)sc[0] * rt_sx); sc[1] = (i32)floorf((float)sc[1] * rt_sy);
@@ -3702,17 +3704,19 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
 
     bind_resources(regs, cb, SHADER_VERTEX, vs, &params, vbind);
     if (ps) bind_resources(regs, cb, SHADER_PIXEL, ps, &params, pbind);
-    if (rt_wide > 1.0f) {   /* A wider picture (gpu_aspect.c, as Direct3D 11 and Vulkan apply it): the squeeze, the 2D clip, a bubble's shift */
+    if (rt_wide != 1.0f) {   /* A wider picture (gpu_aspect.c, as Direct3D 11 and Vulkan apply it), or a taller one: the squeeze, the 2D clip, a bubble's shift */
         int reads_wide = 0;
-        for (u32 k = 0; k < vs->info.ntex && !reads_wide; k++) reads_wide = vbind->tex[k].surface && vbind->tex[k].surface->wide > 1.0f;
-        for (u32 k = 0; ps && k < ps->info.ntex && !reads_wide; k++) reads_wide = pbind->tex[k].surface && pbind->tex[k].surface->wide > 1.0f;
+        for (u32 k = 0; k < vs->info.ntex && !reads_wide; k++) reads_wide = vbind->tex[k].surface && vbind->tex[k].surface->wide != 1.0f;
+        for (u32 k = 0; ps && k < ps->info.ntex && !reads_wide; k++) reads_wide = pbind->tex[k].surface && pbind->tex[k].surface->wide != 1.0f;
         AspectDraw ad = {rt_wide, rt_w, rt_sx, (regs[M_DEPTH_TEST] & 1) && zt, compare_func(regs[M_DEPTH_FUNC]) == MTLCompareFunctionAlways, reads_wide,
                          regs[M_SCISSOR(0)], regs[M_SCISSOR(0) + 1], vs, ps, vs->name, ps ? ps->name : NULL,
-                         cb[STAGE_VERTEX][3].address, cb[STAGE_VERTEX][3].size, read_gpu};
+                         cb[STAGE_VERTEX][3].address, cb[STAGE_VERTEX][3].size, read_gpu, rt_h, rt_sy, rows[0], rows[1]};
         AspectDecision ao;
         aspect_draw(&ad, &ao);
         params.fix[0] *= ao.fix0;
+        params.fix[1] *= ao.fix1;
         if (ao.clip) { sc[0] = ao.clip_l; sc[2] = ao.clip_r; }   /* (held inside the targets below) */
+        if (ao.clip_rows) { sc[1] = ao.clip_t; sc[3] = ao.clip_b; }
         if (ao.shift) {
             vp.originX += ao.shift_by * vp.width / 2;
             sc[0] = sc[1] = 0; sc[2] = sc[3] = 16384;
@@ -4895,7 +4899,7 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
             if (size.width >= 1 && size.height >= 1) {
                 unsigned fx, fy, fw, fh;
                 display_fit((unsigned)size.width, (unsigned)size.height, &fx, &fy, &fw, &fh);
-                scale = (float)fh / 1080.0f;
+                scale = fminf((float)fh / 1080.0f, (float)fw / 1920.0f);   /* (a taller picture's 1920 across) */
                 if (scale < 1) scale = 1;
                 if (scale > 4) scale = 4;
             }

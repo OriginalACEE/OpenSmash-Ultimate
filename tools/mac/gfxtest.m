@@ -94,13 +94,13 @@ void display_fit(unsigned w, unsigned h, unsigned *x, unsigned *y, unsigned *fw,
     *x = (w - *fw) / 2;
     *y = (h - *fh) / 2;
 }
-/* the picture's shape (gpu_aspect.c asks; test_wide changes it) */
+/* the picture's shape (gpu_aspect.c asks; test_wide and test_tall change it) */
 static float picture_aspect = 16.0f / 9;
 static int aspect_changed, hud_wide;
 float display_aspect(void) { return picture_aspect; }
 int display_aspect_take(void) { int c = aspect_changed; aspect_changed = 0; return c; }
 int display_view(void) { return VIEW_WIDE; }
-int aspect_native(void) { return picture_aspect > 16.0f / 9; }
+int aspect_native(void) { return picture_aspect != 16.0f / 9; }
 int hud_wide_on(void) { return hud_wide; }
 int game_fight_on(void) { return 0; }
 int display_latency(void) { return 2; }
@@ -1244,6 +1244,57 @@ static void test_wide(void) {
           rt_h, px(0, 180), px(639, 180));
 }
 
+/* The same up and down (a 16:10 screen's picture). */
+static void test_tall(void) {
+    printf("a picture taller than 16:9\n");
+    const u32 black = RGBA(0, 0, 0, 255), red = RGBA(255, 0, 0, 255), green = RGBA(0, 255, 0, 255);
+    picture_aspect = 4.0f / 3;
+    aspect_changed = 1;
+    gfx_present(gpu_va_to_guest(RT_W2), 640, 360);
+    setup(RT_W, 640, 360, 0, VS_PASS, PS_COLOR);
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    wide_triangle(RED);
+    check(draw(0), "a 2D draw over the whole screen");
+    check(read_rt(RT_W, 0) && rt_w == 640 && rt_h == 480, "a 640x360 target made at 640x480 (%ux%u)", rt_w, rt_h);
+    check(px(2, 59) == black && px(2, 60) == red && px(2, 419) == red && px(2, 420) == black,
+          "in the middle 16:9 alone (%08x %08x %08x %08x)", px(2, 59), px(2, 60), px(2, 419), px(2, 420));
+    for (int flip = 0; flip < 2; flip++) {   /* (the scissor's rows from the top, or from the bottom) */
+        regs[M_WINDOW_ORIGIN] = (u32)flip;
+        clear_color(0, 0, 0, 0, 1, 0xF);
+        regs[M_SCISSOR(0)] = 1; regs[M_SCISSOR(0) + 1] = 0 | 640 << 16; regs[M_SCISSOR(0) + 2] = 100 | 200 << 16;
+        check(draw(0), "a 2D draw scissored to y 100-200, origin %s", flip ? "at the bottom" : "at the top");
+        read_rt(RT_W, 0);
+        u32 a = flip ? 220 : 160, b = a + 100;   /* (360 - 200 = 160 rows from the top when flipped; 60 more above) */
+        check(px(2, a - 1) == black && px(2, a) == red && px(2, b - 1) == red && px(2, b) == black,
+              "the scissor is squeezed with it: host rows %u-%u (%08x %08x %08x %08x)", a, b - 1, px(2, a - 1), px(2, a), px(2, b - 1), px(2, b));
+        regs[M_SCISSOR(0)] = 0;
+    }
+    regs[M_WINDOW_ORIGIN] = 0;
+    /* 3D, and a full-screen pass that reads it: over the whole height */
+    setup(RT_W, 640, 360, 1, VS_PASS, PS_COLOR);
+    regs[M_ZT_A] = (u32)(ZT_W >> 32); regs[M_ZT_A + 1] = (u32)ZT_W;
+    regs[M_ZT_SIZE] = 640; regs[M_ZT_SIZE + 1] = 360;
+    regs[0x364] = fbits(1.0f);
+    clear_color(0, 0, 0, 0, 1, 0xF);
+    gfx_clear(regs, 1);
+    regs[M_DEPTH_TEST] = 1; regs[M_DEPTH_WRITE] = 1; regs[M_DEPTH_FUNC] = 0x201;
+    wide_triangle(GREEN);
+    check(draw(0), "a 3D draw");
+    read_rt(RT_W, 0);
+    check(px(2, 0) == green && px(2, 479) == green, "over the whole height (%08x %08x)", px(2, 0), px(2, 479));
+    textured_setup();
+    target(0, RT_W2, 640, 360, 0xD5);
+    viewport(640, 360);
+    texture_header(0x08, 2, 640, 360);
+    texture_address(RT_W);
+    check(draw(0), "a full-screen pass reading that target");
+    read_rt(RT_W2, 0);
+    check(rt_h == 480 && px(2, 0) == green && px(2, 479) == green, "over the whole height too (%08x %08x)", px(2, 0), px(2, 479));
+    picture_aspect = 16.0f / 9;
+    aspect_changed = 1;
+    gfx_present(gpu_va_to_guest(RT_W2), 640, 360);
+}
+
 /* The game's picture into the layer, and the F3 screenshot of it. */
 static void test_present(void) {
     printf("presenting\n");
@@ -1514,6 +1565,7 @@ int main(int argc, char **argv) {
         test_shared_news();
         test_unmapped();
         test_wide();
+        test_tall();
         test_stress();
         test_present();
         test_overlay();

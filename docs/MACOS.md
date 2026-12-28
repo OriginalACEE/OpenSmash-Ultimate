@@ -163,7 +163,8 @@ Terminal window that shows the game's log as it goes; closing that window leaves
   picture bigger than 1920 × 1080, as on Windows; `auto` counts the window's pixels, so a 1280 × 720
   window on a Retina display (2560 × 1440 pixels) draws at 1.33, and full screen at the screen's size.
   `aspect = auto` fills an ultrawide monitor in full screen, and follows the window from one monitor to
-  another. The Mac's own screen is taller than 16:9, so there the picture stays 16:9, with bars above and below.
+  another. On the Mac's own screen, which is taller than
+  16:9, a fight fills the screen with more above and below; the menus stay 16:9, with bars there.
 - **Settings:** press <kbd>Esc</kbd> in the game, or a controller's **Home** button, as on Windows
   ([Settings](PLAYING.md#settings)). The Mac has no **Graphics card** row, and **Open
   controllers.ini** opens the file in your text editor.

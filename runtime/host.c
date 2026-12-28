@@ -617,8 +617,30 @@ static void stage_fit(u64 block) {
     stage_out_k = k; stage_out_dx = dx;
 }
 
+/* A picture taller than 16:9 (gpu_display.c, LEAST_SHAPE): how many times taller, 1 for any other. */
+static float taller(void) { float a = display_aspect(); return a < 16.0f / 9 ? 16.0f / 9 / a : 1; }
+/* ... its camera: as wide a view as 16:9's, more above and below. wide_camera gave the render camera the
+ * shape (+0x16c), which alone would cut the sides; here its field of view (+0x160, radians: what the
+ * projection and the culling are built from) is opened by as much, before the game builds them. The game
+ * sets it from the degrees (+0x15c, left alone) as its camera moves; one it did not set again since is
+ * worked out from them again, so nothing adds up. */
+static void tall_fov(u64 cam) {
+    static float written;
+    float a = *P(float, cam + 0x16c), own = *P(float, cam + 0x15c) * 3.14159265f / 180, *fov = P(float, cam + 0x160);
+    int tall = a > 1.2f && a < 16.0f / 9 - 1e-3f;
+    if ((!tall && written == 0) || *P(float, cam + 0x168) != 1080.0f || *P(u32, cam + 0x150) == 1) return;
+    if (!(own > 0.01f && own < 3) || (fabsf(*fov - own) > 1e-3f && *fov != written)) {
+        static int told;
+        if (!told++) printf("[aspect] taller picture: the camera's two fields of view differ, left alone: %g, %g\n", own, *fov);
+        return;
+    }
+    written = tall ? 2 * atanf(tanf(own / 2) * (16.0f / 9) / a) : 0;
+    *fov = tall ? written : own;
+}
+
 static void wide_copy(Cpu *c) {
     u64 dst = c->x[0];
+    if (c->x[1] && c->x[1] == render_camera()) tall_fov(c->x[1]);
     copy_orig(c);
     u64 cam = render_camera();
     /* Training's camera is orthographic (+0x150 = 1; its box at +0x140: left, right, top, bottom), and the
@@ -627,8 +649,13 @@ static void wide_copy(Cpu *c) {
      * game's own 16:9 matrix is changed (the check), so a second copy in one frame leaves it alone. */
     if (cam && dst == cam + 0x1d0 && view_on() && *P(u32, cam + 0x150) == 1) {
         const float *box = P(float, cam + 0x140);
-        float *pr = P(float, cam + 0x290), *inv = P(float, cam + 0x2d0), w = box[1] - box[0];
-        if (w > 1e-3f && fabsf(pr[0] * w - 2) < 1e-3f) {
+        float *pr = P(float, cam + 0x290), *inv = P(float, cam + 0x2d0), w = box[1] - box[0], h = fabsf(box[2] - box[3]);
+        if (taller() > 1) {
+            if (h > 1e-3f && fabsf(fabsf(pr[5]) * h - 2) < 1e-3f) {
+                pr[5] /= taller();
+                inv[5] = 1 / pr[5];
+            }
+        } else if (w > 1e-3f && fabsf(pr[0] * w - 2) < 1e-3f) {
             pr[0] = 2 / (w * display_aspect() / (16.0f / 9));
             inv[0] = 1 / pr[0];
         }
@@ -745,8 +772,9 @@ static void shadow_update(Cpu *c) {
         memcpy((void *)wide_goal_offset, d, sizeof d);
 }
 /* (the view as set now: the settings menu changes it during a fight) */
-static int wide_style_shadow(void) { return display_view() == VIEW_ZOOMED; }
-static int wide_style_stage(void) { return display_view() == VIEW_HYBRID; }
+/* (a taller picture has one view, the game's own camera: it shows no more at the sides) */
+static int wide_style_shadow(void) { return display_view() == VIEW_ZOOMED && taller() == 1; }
+static int wide_style_stage(void) { return display_view() == VIEW_HYBRID && taller() == 1; }
 /* The game's framing (f_71004fe4f0), one hook for every view: recorded for the zoomed view's shadow
  * camera, left alone for the wide and hybrid views. (The wide view once ran it again for the picture's
  * shape and eased toward that; the renderer's copies for other cameras cleared it every frame, so it
@@ -869,15 +897,17 @@ static void hud_call(int k, Cpu *c) {
     float wide = display_aspect() / (16.0f / 9);
     if (p && hud_depth == 0 && *P(u32, cam + 0x150) != 1 && p[0] > 1e-6f) {   /* (an inner call sees the outer one's 16:9) */
         float built = p[5] / p[0];
-        if (built > 1.7f && built < 3.7f) wide = built / (16.0f / 9);
+        if (built > 1.3f && built < 3.7f) wide = built / (16.0f / 9);
     }
     int swap = p && *P(float, cam + 0x168) == 1080.0f && InterlockedIncrement(&hud_depth) == 1;   /* (outermost only) */
     float p0 = 0, i0 = 0;
-    if (swap) { p0 = p[0]; i0 = inv[0]; p[0] = p0 * wide; inv[0] = i0 / wide; }
+    int at = 0;
+    if (wide < 1) { at = 5; wide = 1 / wide; }   /* (a taller picture: the y scale) */
+    if (swap) { p0 = p[at]; i0 = inv[at]; p[at] = p0 * wide; inv[at] = i0 / wide; }
     hud_orig[k](c);
     if (view_here) memcpy(P(float, cam) + 12, view_t, 12);
     if (wide_here) wide_restore();
-    if (swap) { p[0] = p0; inv[0] = i0; }
+    if (swap) { p[at] = p0; inv[at] = i0; }
     if (p && *P(float, cam + 0x168) == 1080.0f) InterlockedDecrement(&hud_depth);
 }
 #define HUDW(k) static void hud_w##k(Cpu *c) { hud_call(k, c); }
@@ -934,6 +964,35 @@ static int pane_extent(u64 p, float *l, float *r, int depth) {
     *r = *l + w;
     return 1;
 }
+/* The same up and down, for a picture taller than 16:9: 1 for a pane against the screen's top alone, -1
+ * for its bottom alone, 2 for one parked above or below the screen, 0 for any other (y goes up from the
+ * screen's middle; +0x34 position, +0x4c scale, +0x54 height, +0x5b bits 2-3: 1 top edge, 2 bottom edge). */
+static int pane_rows(u64 p, float *lo, float *hi, int depth) {
+    float y = *P(float, p + 0x34), s = fabsf(*P(float, p + 0x4c));
+    if (*P(u64, p) == 0x7104f3f810ull && *P(u64, p + 0x28) != p + 0x20 && depth < 8) {
+        int any = 0, n = 0;
+        float l = 1e9f, h = -1e9f;
+        for (u64 node = *P(u64, p + 0x28); node != p + 0x20 && n < 256; node = *P(u64, node + 8), n++) {
+            float cl, ch;
+            if ((*P(u8, node - 8 + 0x58) & 1) && pane_rows(node - 8, &cl, &ch, depth + 1)) { any = 1; l = fminf(l, cl); h = fmaxf(h, ch); }
+        }
+        if (!any) return 0;
+        *lo = y + s * l; *hi = y + s * h;
+        return 1;
+    }
+    float h = *P(float, p + 0x54) * s;
+    int origin = *P(u8, p + 0x5b) >> 2 & 3;
+    *lo = origin == 1 ? y - h : origin == 2 ? y : y - h / 2;
+    *hi = *lo + h;
+    return 1;
+}
+static int pane_edge(u64 p) {
+    float lo, hi;
+    if (!pane_rows(p, &lo, &hi, 0)) return 0;
+    if (lo >= 540 || hi <= -540) return 2;
+    /* (all of it on that side: an effect that reaches from the middle to the edge - smoke, lightning - stays) */
+    return hi >= 540 - 90 && lo >= 135 ? 1 : lo <= -540 + 90 && hi <= -135 ? -1 : 0;
+}
 /* A fight's scene, from its loading on (the game's camera manager, main+0x52b8f00, exists only there): the
  * HUD's layouts are placed once when they load, before GO!, and again only when they change. Until the fight
  * is over: the results screens (the winner's pose, the cards) come in the same scene, the camera manager still
@@ -965,9 +1024,10 @@ static void pane_calc(Cpu *c) {
 }
 static void pane_place(Cpu *c) {
     u64 pane = c->x[0], parent = *P(u64, pane + 0x18);
-    float *x = NULL, x0 = 0, *sx = NULL, sx0 = 0, g = display_aspect() / (16.0f / 9);
+    float *x = NULL, x0 = 0, *sx = NULL, sx0 = 0, g = fmaxf(display_aspect() / (16.0f / 9), 1);
     int on = hud_wide_now();
     const char *name = P(char, pane + 0xb0);
+    float *y = P(float, pane + 0x34), y0 = *y, up = on ? 540 * (taller() - 1) : 0;   /* (a taller picture: how much more above the 16:9 screen, and below) */
     if (parent && !*P(u64, parent + 0x18) && !strcmp(name, "time") && *P(u64, 0x71052b8f00ull)) {
         /* The fight's timer (display.ini timer, the Display page's "Timer position"; any shape): placed by its own box
          * (256 px, its right edge its origin), which holds a two-digit minute too, so no time is ever cut off. Right is
@@ -983,8 +1043,10 @@ static void pane_place(Cpu *c) {
         else if (where == TIMER_LEFT) *x = x0 + (-half + (960 - r0)) - l0;
         else *x = x0 + 960 * (gw - 1);
         (void)w;
+        if (up > 0) *y = y0 + up;
         pane_place_orig(c);
         *x = x0;
+        if (up > 0) *y = y0;
         if (sx) *sx = sx0;
         return;
     }
@@ -1069,9 +1131,25 @@ static void pane_place(Cpu *c) {
             else if (right != left && !menu) *x = x0 + (right ? 1 : -1) * 960 * (g - 1);   /* (against one edge: against the picture's) */
         }
     }
+    /* A picture taller than 16:9: the panels against the screen's top or bottom go to the picture's, the damage
+     * meters too (all of them alike, by name: their row stays a row), and what is parked above or below stays out
+     * of sight. The rest, and what is left alone above, stays in the 16:9 screen in the middle. */
+    if (up > 0.5f && parent && !tag && !arrows && !timeup && !vs_bg) {
+        if (meter) { if (screen_chain(parent)) *y = y0 - up; }
+        else if (screen_chain(parent) && strncmp(name, "set_parts_message_", 18) && !screen_group(pane)) {
+            int edge = screen_like(pane) ? 2 : pane_edge(pane);
+            if (edge == 2) *y = y0 * taller();
+            else if (!menu) *y = y0 + (float)edge * up;
+            if (!sx && !strcmp(name, "set_bg_00") && !strcmp(P(char, parent + 0xb0), "anim_BG_00")) {   /* (the popup's dimming) */
+                sx = P(float, pane + 0x4c);
+                sx0 = *sx;
+                *sx = sx0 * taller();
+            }
+        }
+    }
     static int moved_log = -1;   /* SSBU_DEBUG_PANES_MOVED=1 (HUD research): each pane name the side, arrow or TIME! rules move, once, with its parents */
     if (moved_log < 0) moved_log = getenv("SSBU_DEBUG_PANES_MOVED") != NULL;
-    if (moved_log && x && *x != x0) {
+    if (moved_log && ((x && *x != x0) || *y != y0)) {
         static char seen[4096];
         char key[40];
         snprintf(key, sizeof key, "|%.30s|", name);
@@ -1081,7 +1159,7 @@ static void pane_place(Cpu *c) {
             int n = 0;
             for (u64 q = parent; q && n < (int)sizeof chain - 40; q = *P(u64, q + 0x18))
                 n += snprintf(chain + n, sizeof chain - n, " < %.24s", P(char, q + 0xb0));
-            printf("[panes] moved %-24.24s x %g -> %g (vt %#llx)%s\n", name, x0, *x, (unsigned long long)*P(u64, pane), chain);
+            printf("[panes] moved %-24.24s x %g -> %g y %g -> %g (vt %#llx)%s\n", name, x ? x0 : *P(float, pane + 0x30), *P(float, pane + 0x30), y0, *y, (unsigned long long)*P(u64, pane), chain);
             fflush(stdout);   /* (a test run is stopped, not ended: an unflushed line is lost) */
         }
     }
@@ -1098,6 +1176,7 @@ static void pane_place(Cpu *c) {
     }
     pane_place_orig(c);
     if (x) *x = x0;
+    if (up > 0) *y = y0;
     if (sx) *sx = sx0;
 }
 static void hook_hud_anchors(void) {

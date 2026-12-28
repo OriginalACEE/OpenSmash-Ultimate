@@ -75,12 +75,21 @@ static void note_size(void) {
 }
 
 /* The shape of the window's display, which the picture's follows (display.ini aspect = auto, 21:9,
- * 32:9): kept here, as SDL is asked on this thread only and the renderer wants to know. */
+ * 32:9): kept here, as SDL is asked on this thread only and the renderer wants to know. In full screen
+ * the window's own, which is what there is to fill: macOS keeps it below a MacBook's camera housing.
+ * Else the display's without that strip, which comes to the same. */
 static void note_monitor(void) {
     SDL_Rect b;
     if (!SDL_GetDisplayBounds(window ? SDL_GetDisplayForWindow(window) : SDL_GetPrimaryDisplay(), &b) || b.w <= 0 || b.h <= 0) return;
-    float shape = (float)b.w / (float)b.h;
-    if (shape == monitor_shape) return;
+    int w = 0, h = 0;
+    if (window && full && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) SDL_GetWindowSizeInPixels(window, &w, &h);
+    if (w <= 0 || h <= 0) {
+        NSScreen *screen = nswindow.screen ? nswindow.screen : NSScreen.screens.firstObject;   /* (the first: the primary one) */
+        w = b.w; h = b.h;
+        if (screen) h -= (int)lround(screen.safeAreaInsets.top);
+    }
+    float shape = (float)w / (float)h;
+    if (shape == monitor_shape || (!full && fabsf(shape - monitor_shape) < 0.005f)) return;   /* (a point's difference: the window left as it is) */
     monitor_shape = shape;
     display_note_monitor();
 }
@@ -327,12 +336,12 @@ _Noreturn void rt_window_loop(int every, void (*status)(void)) {
             case SDL_EVENT_WINDOW_FOCUS_GAINED: focused = 1; break;
             case SDL_EVENT_WINDOW_FOCUS_LOST: focused = 0; show_pointer(); break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: note_size(); break;
+            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: note_size(); if (full) note_monitor(); break;
             case SDL_EVENT_WINDOW_MOVED:
             case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
             case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: note_refresh(); note_monitor(); break;
-            case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: full = 1; fprintf(stderr, "[display] full screen\n"); break;
-            case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: full = 0; fprintf(stderr, "[display] windowed\n"); break;
+            case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: full = 1; note_monitor(); fprintf(stderr, "[display] full screen\n"); break;
+            case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: full = 0; note_monitor(); fprintf(stderr, "[display] windowed\n"); break;
             case SDL_EVENT_WINDOW_MOUSE_LEAVE: show_pointer(); break;
             case SDL_EVENT_MOUSE_MOTION:
                 mouse_moved_at = SDL_GetTicks();
